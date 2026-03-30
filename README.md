@@ -1,16 +1,20 @@
 # MCP Feedback Enhanced Community Fix
 
+## 来源与致谢
+
+- 原始项目：[noopstudios/interactive-feedback-mcp](https://github.com/noopstudios/interactive-feedback-mcp)
+- 官方增强版：[Minidoracat/mcp-feedback-enhanced](https://github.com/Minidoracat/mcp-feedback-enhanced)
+- 官方增强版作者：[Minidoracat](https://github.com/Minidoracat)
+- 参考修复版：[Huo-zai-feng-lang-li/fix-MCP-Feedback-Enhanced](https://github.com/Huo-zai-feng-lang-li/fix-MCP-Feedback-Enhanced)
+- 参考修复版维护者：[Huo-zai-feng-lang-li](https://github.com/Huo-zai-feng-lang-li)
+
+这个仓库基于上面的项目链路继续整理和维护，主要目标是保留原有使用方式，同时修复我自己实际使用过程中遇到的几个关键问题。
+
 这是我基于 `Minidoracat/mcp-feedback-enhanced` 整理出来的个人维护修复版。
 
 官方增强版已经长期没有继续处理一些实际可用性问题，而我本地又一直在用，所以把自己修过、验证过的一些 bug 收敛成了这个 GitHub 仓库，方便同样被这些问题卡住的人直接拿去用。
 
 这个仓库当前只提供 GitHub 源码使用方式，不发布 npm 包，也不额外改命令名。目标很直接：保持原有接入方式基本不变，优先解决可用性问题。
-
-## 上游来源
-
-- 原始项目：`noopstudios/interactive-feedback-mcp`
-- 官方增强版：`Minidoracat/mcp-feedback-enhanced`
-- 参考修复版：`Huo-zai-feng-lang-li/fix-MCP-Feedback-Enhanced`
 
 ## 这个仓库修了什么
 
