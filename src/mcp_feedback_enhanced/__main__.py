@@ -410,9 +410,9 @@ def show_version():
     """顯示版本資訊"""
     from . import __author__, __version__
 
-    print(f"MCP Feedback Enhanced Enhanced v{__version__}")
-    print(f"作者: {__author__}")
-    print("GitHub: https://github.com/Minidoracat/mcp-feedback-enhanced")
+    print(f"MCP Feedback Enhanced Community Fix v{__version__}")
+    print(f"上游增强版作者: {__author__}")
+    print("维护仓库: https://github.com/orime/mcp-feedback-enhanced-community-fix")
 
 
 if __name__ == "__main__":
