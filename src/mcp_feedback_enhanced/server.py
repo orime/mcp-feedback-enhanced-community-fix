@@ -42,7 +42,7 @@ from .debug import server_debug_log as debug_log
 from .utils.error_handler import ErrorHandler, ErrorType
 
 
-SAFE_DEFAULT_FEEDBACK_TIMEOUT_SECONDS = 600
+SAFE_DEFAULT_FEEDBACK_TIMEOUT_SECONDS = 3600
 SAFE_DEFAULT_SESSION_TIMEOUT_SECONDS = 604800
 
 
@@ -498,7 +498,7 @@ async def interactive_feedback(
     Args:
         project_directory: Project directory path for context
         summary: Summary of AI work completed for user review
-        timeout: Timeout in seconds for waiting user feedback (default: 604800 seconds)
+        timeout: Timeout in seconds for waiting user feedback (default: 3600 seconds when omitted)
 
     Returns:
         list: List containing TextContent and ImageContent objects representing user feedback
