@@ -32,6 +32,35 @@ from .utils.compression_config import get_compression_manager
 from .utils.port_manager import PortManager
 
 
+def _parse_timeout_env(var_name: str, default: int, minimum: int = 0) -> int:
+    """Safely parse timeout env vars and fall back on invalid values."""
+    raw_value = os.environ.get(var_name)
+    if raw_value in (None, ""):
+        return default
+
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError):
+        debug_log(
+            f"{var_name} 值無效 ({raw_value!r})，使用預設值 {default}"
+        )
+        return default
+
+    if parsed < minimum:
+        debug_log(
+            f"{var_name} 值過小 ({parsed})，使用最小允許值 {minimum}"
+        )
+        return minimum
+
+    return parsed
+
+
+DEFAULT_TIMEOUT_SECONDS = _parse_timeout_env(
+    "MCP_DEFAULT_TIMEOUT", 604800, minimum=1
+)
+MIN_SESSION_TIMEOUT_SECONDS = 300
+
+
 class WebUIManager:
     """Web UI 管理器 - 重構為單一活躍會話模式"""
 
@@ -103,6 +132,11 @@ class WebUIManager:
                 preferred_port=preferred_port, auto_cleanup=auto_cleanup, host=self.host
             )
         self.app = FastAPI(title="MCP Feedback Enhanced")
+        self.default_session_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+        self.min_session_timeout_seconds = MIN_SESSION_TIMEOUT_SECONDS
+        self.max_session_timeout_seconds = max(
+            DEFAULT_TIMEOUT_SECONDS, MIN_SESSION_TIMEOUT_SECONDS, 86400
+        )
 
         # 設置壓縮和緩存中間件
         self._setup_compression_middleware()
@@ -1097,7 +1131,7 @@ def get_web_ui_manager() -> WebUIManager:
 
 
 async def launch_web_feedback_ui(
-    project_directory: str, summary: str, timeout: int = 600
+    project_directory: str, summary: str, timeout: int = DEFAULT_TIMEOUT_SECONDS
 ) -> dict:
     """
     啟動 Web 回饋介面並等待用戶回饋 - 重構為使用根路徑

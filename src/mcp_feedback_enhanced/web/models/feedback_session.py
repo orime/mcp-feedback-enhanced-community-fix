@@ -11,6 +11,7 @@ Web 回饋會話模型
 
 import asyncio
 import base64
+import os
 import shlex
 import subprocess
 import threading
@@ -27,6 +28,34 @@ from ...debug import web_debug_log as debug_log
 from ...utils.error_handler import ErrorHandler, ErrorType
 from ...utils.resource_manager import get_resource_manager, register_process
 from ..constants import get_message_code
+
+
+def _parse_timeout_env(var_name: str, default: int, minimum: int = 0) -> int:
+    """Safely parse timeout env vars and fall back on invalid values."""
+    raw_value = os.environ.get(var_name)
+    if raw_value in (None, ""):
+        return default
+
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError):
+        debug_log(
+            f"{var_name} 值無效 ({raw_value!r})，使用預設值 {default}"
+        )
+        return default
+
+    if parsed < minimum:
+        debug_log(
+            f"{var_name} 值過小 ({parsed})，使用最小允許值 {minimum}"
+        )
+        return minimum
+
+    return parsed
+
+
+DEFAULT_TIMEOUT_SECONDS = _parse_timeout_env(
+    "MCP_DEFAULT_TIMEOUT", 604800, minimum=1
+)
 
 
 class SessionStatus(Enum):
@@ -135,6 +164,8 @@ class WebFeedbackSession:
         self.images: list[dict] = []
         self.settings: dict[str, Any] = {}  # 圖片設定
         self.feedback_completed = threading.Event()
+        self.feedback_completed_async = asyncio.Event()
+        self.feedback_event_loop: asyncio.AbstractEventLoop | None = None
         self.process: subprocess.Popen | None = None
         self.command_logs: list[str] = []
         self.user_messages: list[dict] = []  # 用戶消息記錄
@@ -170,7 +201,7 @@ class WebFeedbackSession:
 
         # 新增：用戶設定的會話超時
         self.user_timeout_enabled = False
-        self.user_timeout_seconds = 3600  # 預設 1 小時
+        self.user_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
         self.user_timeout_timer: threading.Timer | None = None
 
         # 確保臨時目錄存在
@@ -185,6 +216,39 @@ class WebFeedbackSession:
         debug_log(
             f"會話 {self.session_id} 初始化完成，自動清理延遲: {auto_cleanup_delay}秒，最大空閒: {max_idle_time}秒"
         )
+
+    def _signal_feedback_completed(self):
+        """Signal both sync and async waiters without pinning executor threads."""
+        self.feedback_completed.set()
+
+        if self.feedback_completed_async.is_set():
+            return
+
+        if self.feedback_event_loop and self.feedback_event_loop.is_running():
+            self.feedback_event_loop.call_soon_threadsafe(
+                self.feedback_completed_async.set
+            )
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_soon(self.feedback_completed_async.set)
+            return
+        except RuntimeError:
+            pass
+
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            loop.call_soon_threadsafe(self.feedback_completed_async.set)
+        else:
+            try:
+                self.feedback_completed_async.set()
+            except RuntimeError:
+                debug_log(f"會話 {self.session_id} 無法設置異步完成事件")
 
     def get_message_code(self, key: str) -> str:
         """
@@ -426,7 +490,9 @@ class WebFeedbackSession:
         )
         return stats
 
-    def update_timeout_settings(self, enabled: bool, timeout_seconds: int = 3600):
+    def update_timeout_settings(
+        self, enabled: bool, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
+    ):
         """
         更新用戶設定的會話超時
 
@@ -442,7 +508,9 @@ class WebFeedbackSession:
             self.user_timeout_timer = None
 
         self.user_timeout_enabled = enabled
-        self.user_timeout_seconds = timeout_seconds
+        self.user_timeout_seconds = (
+            timeout_seconds if timeout_seconds > 0 else DEFAULT_TIMEOUT_SECONDS
+        )
 
         # 如果啟用且會話還在等待中，啟動計時器
         if enabled and self.status == SessionStatus.WAITING:
@@ -453,13 +521,15 @@ class WebFeedbackSession:
                 self.status = SessionStatus.TIMEOUT
                 self.status_message = "用戶設定的會話超時"
                 # 設置完成事件，讓 wait_for_feedback 結束等待
-                self.feedback_completed.set()
+                self._signal_feedback_completed()
 
-            self.user_timeout_timer = threading.Timer(timeout_seconds, timeout_handler)
+            self.user_timeout_timer = threading.Timer(
+                self.user_timeout_seconds, timeout_handler
+            )
             self.user_timeout_timer.start()
-            debug_log(f"已啟動用戶超時計時器: {timeout_seconds}秒")
+            debug_log(f"已啟動用戶超時計時器: {self.user_timeout_seconds}秒")
 
-    async def wait_for_feedback(self, timeout: int = 600) -> dict[str, Any]:
+    async def wait_for_feedback(self, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
         """
         等待用戶回饋，包含圖片，支援超時自動清理
 
@@ -470,6 +540,8 @@ class WebFeedbackSession:
             dict: 回饋結果
         """
         try:
+            self.feedback_event_loop = asyncio.get_running_loop()
+
             # 使用比 MCP 超時稍短的時間（提前處理，避免邊界競爭）
             # 對於短超時（<30秒），提前1秒；對於長超時，提前5秒
             if timeout <= 30:
@@ -480,41 +552,41 @@ class WebFeedbackSession:
                 f"會話 {self.session_id} 開始等待回饋，超時時間: {actual_timeout} 秒（原始: {timeout} 秒）"
             )
 
-            loop = asyncio.get_event_loop()
-
-            def wait_in_thread():
-                return self.feedback_completed.wait(actual_timeout)
-
-            completed = await loop.run_in_executor(None, wait_in_thread)
-
-            if completed:
-                # 檢查是否是用戶設定的超時
-                if self.status == SessionStatus.TIMEOUT and self.user_timeout_enabled:
-                    debug_log(f"會話 {self.session_id} 因用戶設定超時而結束")
-                    await self._cleanup_resources_on_timeout()
-                    raise TimeoutError("會話已因用戶設定的超時而關閉")
-
-                debug_log(f"會話 {self.session_id} 收到用戶回饋")
-                return {
-                    "logs": "\n".join(self.command_logs),
-                    "interactive_feedback": self.feedback_result or "",
-                    "images": self.images,
-                    "settings": self.settings,
-                }
-            # 超時了，立即清理資源
+            completed = await asyncio.wait_for(
+                self.feedback_completed_async.wait(), timeout=actual_timeout
+            )
+        except asyncio.TimeoutError as exc:
             debug_log(
                 f"會話 {self.session_id} 在 {actual_timeout} 秒後超時，開始清理資源..."
             )
             await self._cleanup_resources_on_timeout()
             raise TimeoutError(
                 f"等待用戶回饋超時（{actual_timeout}秒），介面已自動關閉"
-            )
-
+            ) from exc
         except Exception as e:
             # 任何異常都要確保清理資源
             debug_log(f"會話 {self.session_id} 發生異常: {e}")
             await self._cleanup_resources_on_timeout()
             raise
+
+        if completed:
+            # 檢查是否是用戶設定的超時
+            if self.status == SessionStatus.TIMEOUT and self.user_timeout_enabled:
+                debug_log(f"會話 {self.session_id} 因用戶設定超時而結束")
+                await self._cleanup_resources_on_timeout()
+                raise TimeoutError("會話已因用戶設定的超時而關閉")
+
+            debug_log(f"會話 {self.session_id} 收到用戶回饋")
+            return {
+                "logs": "\n".join(self.command_logs),
+                "interactive_feedback": self.feedback_result or "",
+                "images": self.images,
+                "settings": self.settings,
+            }
+
+        debug_log(f"會話 {self.session_id} 等待完成但未收到可用回饋")
+        await self._cleanup_resources_on_timeout()
+        raise TimeoutError("等待用戶回饋時會話提前結束")
 
     async def submit_feedback(
         self,
@@ -538,7 +610,7 @@ class WebFeedbackSession:
         # 進入下一步：等待中 → 已提交反饋
         self.next_step("已送出反饋，等待下次 MCP 調用")
 
-        self.feedback_completed.set()
+        self._signal_feedback_completed()
 
         # 發送反饋已收到的消息給前端
         if self.websocket:
@@ -854,7 +926,7 @@ class WebFeedbackSession:
                     self.process = None
 
             # 4. 設置完成事件（防止其他地方還在等待）
-            self.feedback_completed.set()
+            self._signal_feedback_completed()
 
             # 5. 清理臨時數據
             logs_count = len(self.command_logs)
@@ -1002,7 +1074,7 @@ class WebFeedbackSession:
 
             # 4. 設置完成事件
             if not preserve_websocket:
-                self.feedback_completed.set()
+                self._signal_feedback_completed()
 
             # 5. 更新狀態
             if not preserve_websocket:

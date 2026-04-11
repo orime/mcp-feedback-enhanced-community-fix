@@ -17,6 +17,8 @@
      */
     function WebSocketManager(options) {
         options = options || {};
+        const runtimeConfig = window.MCPFeedback.RuntimeConfig || {};
+        const defaultSessionTimeoutSeconds = parseInt(runtimeConfig.defaultSessionTimeoutSeconds, 10) || 3600;
 
         this.websocket = null;
         this.isConnected = false;
@@ -54,7 +56,7 @@
         this.sessionTimeoutRemaining = 0; // 剩餘秒數
         this.sessionTimeoutSettings = {
             enabled: false,
-            seconds: 3600
+            seconds: defaultSessionTimeoutSeconds
         };
     }
 

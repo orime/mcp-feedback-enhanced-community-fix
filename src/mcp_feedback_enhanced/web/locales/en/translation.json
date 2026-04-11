@@ -143,7 +143,7 @@
         "sessionTimeoutEnable": "Enable Session Timeout",
         "sessionTimeoutEnableDesc": "When enabled, the session will automatically close after the specified time",
         "sessionTimeoutDuration": "Timeout Duration (seconds)",
-        "sessionTimeoutDurationDesc": "Set session timeout duration, range: 300-86400 seconds (5 minutes - 24 hours)",
+        "sessionTimeoutDurationDesc": "Set the session timeout in seconds. Minimum: 300 seconds; the upper bound follows the current MCP configuration.",
         "sessionTimeoutSeconds": "seconds"
     },
     "languages": {

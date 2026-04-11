@@ -20,11 +20,35 @@
     /**
      * 設定管理器建構函數
      */
+    function parseRuntimeConfig(runtimeConfig) {
+        const config = runtimeConfig || {};
+        const minSeconds = parseInt(config.minSessionTimeoutSeconds, 10) || 300;
+        const defaultSeconds = parseInt(config.defaultSessionTimeoutSeconds, 10) || 3600;
+        const maxSeconds = Math.max(
+            parseInt(config.maxSessionTimeoutSeconds, 10) || defaultSeconds,
+            defaultSeconds,
+            minSeconds
+        );
+
+        return {
+            minSeconds: minSeconds,
+            defaultSeconds: defaultSeconds,
+            maxSeconds: maxSeconds
+        };
+    }
+
     function SettingsManager(options) {
         options = options || {};
+        const initialTimeoutConfig = parseRuntimeConfig(window.MCPFeedback.RuntimeConfig);
         
         // 從 i18nManager 獲取當前語言作為預設值
         const defaultLanguage = window.i18nManager ? window.i18nManager.getCurrentLanguage() : 'zh-TW';
+
+        this.sessionTimeoutConfig = {
+            minSeconds: initialTimeoutConfig.minSeconds,
+            defaultSeconds: initialTimeoutConfig.defaultSeconds,
+            maxSeconds: initialTimeoutConfig.maxSeconds
+        };
         
         // 預設設定
         this.defaultSettings = {
@@ -53,7 +77,7 @@
             combinedFeedbackTextHeight: 150, // combinedFeedbackText textarea 的高度（px）
             // 會話超時設定
             sessionTimeoutEnabled: false,  // 預設關閉
-            sessionTimeoutSeconds: 3600,   // 預設 1 小時（秒）
+            sessionTimeoutSeconds: initialTimeoutConfig.defaultSeconds,
             // 自動執行命令設定
             autoCommandEnabled: true,      // 是否啟用自動執行命令
             commandOnNewSession: '',       // 新會話建立時執行的命令
@@ -69,7 +93,54 @@
         this.onAutoSubmitStateChange = options.onAutoSubmitStateChange || null;
 
         console.log('✅ SettingsManager 建構函數初始化完成 - 即時保存模式');
+        console.log('⏱️ 會話超時配置:', this.sessionTimeoutConfig);
     }
+
+    SettingsManager.prototype.applyRuntimeConfig = function(runtimeConfig) {
+        const parsedConfig = parseRuntimeConfig(runtimeConfig);
+
+        this.sessionTimeoutConfig = parsedConfig;
+        this.defaultSettings.sessionTimeoutSeconds = parsedConfig.defaultSeconds;
+        window.MCPFeedback.RuntimeConfig = {
+            minSessionTimeoutSeconds: parsedConfig.minSeconds,
+            defaultSessionTimeoutSeconds: parsedConfig.defaultSeconds,
+            maxSessionTimeoutSeconds: parsedConfig.maxSeconds
+        };
+
+        if (!Object.prototype.hasOwnProperty.call(this.currentSettings, 'sessionTimeoutSeconds')) {
+            this.currentSettings.sessionTimeoutSeconds = parsedConfig.defaultSeconds;
+        } else {
+            this.currentSettings.sessionTimeoutSeconds = this.normalizeSessionTimeoutValue(
+                this.currentSettings.sessionTimeoutSeconds
+            );
+        }
+
+        return parsedConfig;
+    };
+
+    SettingsManager.prototype.normalizeSessionTimeoutValue = function(value) {
+        const seconds = parseInt(value, 10);
+
+        if (isNaN(seconds)) {
+            return this.sessionTimeoutConfig.defaultSeconds;
+        }
+
+        return Math.min(
+            Math.max(seconds, this.sessionTimeoutConfig.minSeconds),
+            this.sessionTimeoutConfig.maxSeconds
+        );
+    };
+
+    SettingsManager.prototype.normalizeSessionTimeoutSettings = function(settings) {
+        const normalizedSettings = settings || {};
+
+        if (Object.prototype.hasOwnProperty.call(normalizedSettings, 'sessionTimeoutSeconds')) {
+            const rawValue = parseInt(normalizedSettings.sessionTimeoutSeconds, 10);
+            normalizedSettings.sessionTimeoutSeconds = this.normalizeSessionTimeoutValue(rawValue);
+        }
+
+        return normalizedSettings;
+    };
 
     /**
      * 載入設定
@@ -83,8 +154,15 @@
             // 只從伺服器端載入設定
             self.loadFromServer()
                 .then(function(serverSettings) {
-                    if (serverSettings && Object.keys(serverSettings).length > 0) {
-                        self.currentSettings = self.mergeSettings(self.defaultSettings, serverSettings);
+                    const payload = serverSettings || {};
+                    const runtimeConfig = payload.runtimeConfig || window.MCPFeedback.RuntimeConfig || {};
+                    const persistedSettings = payload.settings || payload;
+
+                    self.applyRuntimeConfig(runtimeConfig);
+
+                    if (persistedSettings && Object.keys(persistedSettings).length > 0) {
+                        self.currentSettings = self.mergeSettings(self.defaultSettings, persistedSettings);
+                        self.normalizeSessionTimeoutSettings(self.currentSettings);
                         logger.info('從伺服器端載入設定成功:', self.currentSettings);
                     } else {
                         console.log('沒有找到設定，使用預設值');
@@ -139,6 +217,8 @@
         if (newSettings) {
             this.currentSettings = this.mergeSettings(this.currentSettings, newSettings);
         }
+
+        this.normalizeSessionTimeoutSettings(this.currentSettings);
 
         logger.debug('保存設定:', this.currentSettings);
 
@@ -227,6 +307,10 @@
      * 設置設定值
      */
     SettingsManager.prototype.set = function(key, value) {
+        if (key === 'sessionTimeoutSeconds') {
+            value = this.normalizeSessionTimeoutValue(value);
+        }
+
         const oldValue = this.currentSettings[key];
         this.currentSettings[key] = value;
 
@@ -257,6 +341,8 @@
                 }
             }
         }
+
+        this.normalizeSessionTimeoutSettings(this.currentSettings);
         
         if (languageChanged) {
             this.handleLanguageChange(this.currentSettings.language);
@@ -622,6 +708,8 @@
         // 更新會話超時時間輸入框
         const sessionTimeoutSeconds = Utils.safeQuerySelector('#sessionTimeoutSeconds');
         if (sessionTimeoutSeconds) {
+            sessionTimeoutSeconds.min = this.sessionTimeoutConfig.minSeconds;
+            sessionTimeoutSeconds.max = this.sessionTimeoutConfig.maxSeconds;
             sessionTimeoutSeconds.value = this.currentSettings.sessionTimeoutSeconds;
         }
 
@@ -954,17 +1042,9 @@
         if (sessionTimeoutSeconds) {
             sessionTimeoutSeconds.addEventListener('change', function(e) {
                 const seconds = parseInt(e.target.value);
-                
-                // 驗證輸入值範圍
-                if (isNaN(seconds) || seconds < 300) {
-                    e.target.value = 300;
-                    self.set('sessionTimeoutSeconds', 300);
-                } else if (seconds > 86400) {
-                    e.target.value = 86400;
-                    self.set('sessionTimeoutSeconds', 86400);
-                } else {
-                    self.set('sessionTimeoutSeconds', seconds);
-                }
+
+                self.set('sessionTimeoutSeconds', seconds);
+                e.target.value = self.get('sessionTimeoutSeconds');
                 
                 console.log('會話超時時間已更新:', self.get('sessionTimeoutSeconds'), '秒');
                 

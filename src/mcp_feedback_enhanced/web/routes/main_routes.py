@@ -53,6 +53,14 @@ def load_user_layout_settings() -> str:
 def setup_routes(manager: "WebUIManager"):
     """設置路由"""
 
+    def build_runtime_config() -> dict[str, int]:
+        """Build runtime timeout config for HTML and API consumers."""
+        return {
+            "defaultSessionTimeoutSeconds": manager.default_session_timeout_seconds,
+            "minSessionTimeoutSeconds": manager.min_session_timeout_seconds,
+            "maxSessionTimeoutSeconds": manager.max_session_timeout_seconds,
+        }
+
     @manager.app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
         """統一回饋頁面 - 重構後的主頁面"""
@@ -87,6 +95,9 @@ def setup_routes(manager: "WebUIManager"):
                 "version": __version__,
                 "has_session": True,
                 "layout_mode": layout_mode,
+                "default_session_timeout_seconds": manager.default_session_timeout_seconds,
+                "min_session_timeout_seconds": manager.min_session_timeout_seconds,
+                "max_session_timeout_seconds": manager.max_session_timeout_seconds,
             },
         )
 
@@ -390,9 +401,16 @@ def setup_routes(manager: "WebUIManager"):
                     settings = json.load(f)
 
                 debug_log(f"設定已從檔案載入: {settings_file}")
-                return JSONResponse(content=settings)
+                return JSONResponse(
+                    content={
+                        "settings": settings,
+                        "runtimeConfig": build_runtime_config(),
+                    }
+                )
             debug_log("設定檔案不存在，返回空設定")
-            return JSONResponse(content={})
+            return JSONResponse(
+                content={"settings": {}, "runtimeConfig": build_runtime_config()}
+            )
 
         except Exception as e:
             debug_log(f"載入設定失敗: {e}")
@@ -680,7 +698,8 @@ async def handle_websocket_message(manager: "WebUIManager", session, data: dict)
         debug_log(f"收到超時設定更新: {settings}")
         if settings.get("enabled"):
             session.update_timeout_settings(
-                enabled=True, timeout_seconds=settings.get("seconds", 3600)
+                enabled=True,
+                timeout_seconds=settings.get("seconds", session.user_timeout_seconds),
             )
         else:
             session.update_timeout_settings(enabled=False)

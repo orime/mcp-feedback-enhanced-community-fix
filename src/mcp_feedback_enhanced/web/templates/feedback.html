@@ -963,11 +963,11 @@
                             <div class="setting-info">
                                 <div class="setting-label" data-i18n="settingsUI.sessionTimeoutDuration">超時時間（秒）</div>
                                 <div class="setting-description" data-i18n="settingsUI.sessionTimeoutDurationDesc">
-                                    設定會話超時時間，範圍：300-86400 秒（5分鐘-24小時）
+                                    設定會話超時時間，最少 300 秒；上限依當前 MCP 配置動態調整
                                 </div>
                             </div>
                             <div class="setting-control">
-                                <input type="number" id="sessionTimeoutSeconds" min="300" max="86400" value="3600"
+                                <input type="number" id="sessionTimeoutSeconds" min="{{ min_session_timeout_seconds }}" max="{{ max_session_timeout_seconds }}" value="{{ default_session_timeout_seconds }}"
                                        class="form-input" style="width: 120px;">
                                 <span class="input-suffix" data-i18n="settingsUI.sessionTimeoutSeconds">秒</span>
                             </div>
@@ -1199,6 +1199,15 @@
     <!-- 通知模組 -->
     <script src="/static/js/modules/notification/notification-manager.js?v=2025010510"></script>
     <script src="/static/js/modules/notification/notification-settings.js?v=2025010510"></script>
+
+    <script>
+        window.MCPFeedback = window.MCPFeedback || {};
+        window.MCPFeedback.RuntimeConfig = {
+            minSessionTimeoutSeconds: {{ min_session_timeout_seconds }},
+            defaultSessionTimeoutSeconds: {{ default_session_timeout_seconds }},
+            maxSessionTimeoutSeconds: {{ max_session_timeout_seconds }}
+        };
+    </script>
 
     <!-- 其他模組 -->
     <script src="/static/js/modules/utils.js?v=2025010510"></script>

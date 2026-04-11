@@ -149,7 +149,7 @@
         "sessionTimeoutEnable": "啟用會話超時",
         "sessionTimeoutEnableDesc": "啟用後，會話將在指定時間後自動關閉",
         "sessionTimeoutDuration": "超時時間（秒）",
-        "sessionTimeoutDurationDesc": "設定會話超時時間，範圍：300-86400 秒（5分鐘-24小時）",
+        "sessionTimeoutDurationDesc": "設定會話超時時間，最少 300 秒；上限依當前 MCP 配置動態調整",
         "sessionTimeoutSeconds": "秒"
     },
     "languages": {

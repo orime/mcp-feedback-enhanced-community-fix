@@ -31,8 +31,7 @@ import sys
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
-from fastmcp.utilities.types import Image as MCPImage
-from mcp.types import TextContent
+from mcp.types import ImageContent, TextContent
 from pydantic import Field
 
 # 導入統一的調試功能
@@ -41,6 +40,53 @@ from .debug import server_debug_log as debug_log
 # 導入多語系支援
 # 導入錯誤處理框架
 from .utils.error_handler import ErrorHandler, ErrorType
+
+
+SAFE_DEFAULT_FEEDBACK_TIMEOUT_SECONDS = 600
+SAFE_DEFAULT_SESSION_TIMEOUT_SECONDS = 604800
+
+
+def _parse_timeout_env(var_name: str, default: int, minimum: int = 0) -> int:
+    """Safely parse timeout env vars and fall back on invalid values."""
+    raw_value = os.environ.get(var_name)
+    if raw_value in (None, ""):
+        return default
+
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError):
+        debug_log(
+            f"{var_name} 值無效 ({raw_value!r})，使用預設值 {default}"
+        )
+        return default
+
+    if parsed < minimum:
+        debug_log(
+            f"{var_name} 值過小 ({parsed})，使用最小允許值 {minimum}"
+        )
+        return minimum
+
+    return parsed
+
+
+DEFAULT_TIMEOUT_SECONDS = _parse_timeout_env(
+    "MCP_DEFAULT_TIMEOUT", SAFE_DEFAULT_SESSION_TIMEOUT_SECONDS, minimum=1
+)
+MIN_TIMEOUT_SECONDS = _parse_timeout_env("MCP_MIN_TIMEOUT", 0, minimum=0)
+
+
+def normalize_timeout(timeout: int | None) -> int:
+    """Use a safe default wait timeout and only enforce env minimum on explicit values."""
+    effective = (
+        timeout
+        if timeout is not None
+        else SAFE_DEFAULT_FEEDBACK_TIMEOUT_SECONDS
+    )
+    if effective <= 0:
+        effective = SAFE_DEFAULT_FEEDBACK_TIMEOUT_SECONDS
+    if timeout is not None and MIN_TIMEOUT_SECONDS > 0:
+        effective = max(effective, MIN_TIMEOUT_SECONDS)
+    return effective
 
 # 導入資源管理器
 from .utils.resource_manager import create_temp_file
@@ -360,15 +406,15 @@ def create_feedback_text(feedback_data: dict) -> str:
     return "\n\n".join(text_parts) if text_parts else "用戶未提供任何回饋內容。"
 
 
-def process_images(images_data: list[dict]) -> list[MCPImage]:
+def process_images(images_data: list[dict]) -> list[ImageContent]:
     """
-    處理圖片資料，轉換為 MCP 圖片對象
+    處理圖片資料，轉換為標準 MCP ImageContent 對象（避免 FastMCP Image 序列化問題）
 
     Args:
         images_data: 圖片資料列表
 
     Returns:
-        List[MCPImage]: MCP 圖片對象列表
+        List[ImageContent]: MCP ImageContent 對象列表
     """
     mcp_images = []
 
@@ -378,42 +424,46 @@ def process_images(images_data: list[dict]) -> list[MCPImage]:
                 debug_log(f"圖片 {i} 沒有資料，跳過")
                 continue
 
-            # 檢查數據類型並相應處理
+            # 統一轉換為 base64 字符串
             if isinstance(img["data"], bytes):
-                # 如果是原始 bytes 數據，直接使用
-                image_bytes = img["data"]
+                image_b64 = base64.b64encode(img["data"]).decode("utf-8")
                 debug_log(
-                    f"圖片 {i} 使用原始 bytes 數據，大小: {len(image_bytes)} bytes"
+                    f"圖片 {i} 從 bytes 轉換為 base64，原始大小: {len(img['data'])} bytes"
                 )
             elif isinstance(img["data"], str):
-                # 如果是 base64 字符串，進行解碼
-                image_bytes = base64.b64decode(img["data"])
-                debug_log(f"圖片 {i} 從 base64 解碼，大小: {len(image_bytes)} bytes")
+                image_b64 = img["data"]
+                debug_log(f"圖片 {i} 已是 base64 字符串，長度: {len(image_b64)}")
             else:
                 debug_log(f"圖片 {i} 數據類型不支援: {type(img['data'])}")
                 continue
 
-            if len(image_bytes) == 0:
+            if len(image_b64) == 0:
                 debug_log(f"圖片 {i} 數據為空，跳過")
                 continue
 
-            # 根據文件名推斷格式
+            # 根據文件名推斷 MIME 類型
             file_name = img.get("name", "image.png")
-            if file_name.lower().endswith((".jpg", ".jpeg")):
-                image_format = "jpeg"
-            elif file_name.lower().endswith(".gif"):
-                image_format = "gif"
+            lower_name = file_name.lower()
+            if lower_name.endswith((".jpg", ".jpeg")):
+                mime_type = "image/jpeg"
+            elif lower_name.endswith(".gif"):
+                mime_type = "image/gif"
+            elif lower_name.endswith(".webp"):
+                mime_type = "image/webp"
             else:
-                image_format = "png"  # 默認使用 PNG
+                mime_type = "image/png"
 
-            # 創建 MCPImage 對象
-            mcp_image = MCPImage(data=image_bytes, format=image_format)
+            # 使用標準 MCP ImageContent 替代 FastMCP Image
+            mcp_image = ImageContent(
+                type="image",
+                data=image_b64,
+                mimeType=mime_type,
+            )
             mcp_images.append(mcp_image)
 
-            debug_log(f"圖片 {i} ({file_name}) 處理成功，格式: {image_format}")
+            debug_log(f"圖片 {i} ({file_name}) 處理成功，MIME: {mime_type}")
 
         except Exception as e:
-            # 使用統一錯誤處理（不影響 JSON RPC）
             error_id = ErrorHandler.log_error_with_context(
                 e,
                 context={"operation": "圖片處理", "image_index": i},
@@ -432,7 +482,9 @@ async def interactive_feedback(
     summary: Annotated[
         str, Field(description="AI 工作完成的摘要說明")
     ] = "我已完成了您請求的任務。",
-    timeout: Annotated[int, Field(description="等待用戶回饋的超時時間（秒）")] = 604800,
+    timeout: Annotated[
+        int | None, Field(description="等待用戶回饋的超時時間（秒）")
+    ] = None,
 ) -> list:
     """Interactive feedback collection tool for LLM agents.
 
@@ -449,7 +501,7 @@ async def interactive_feedback(
         timeout: Timeout in seconds for waiting user feedback (default: 604800 seconds)
 
     Returns:
-        list: List containing TextContent and MCPImage objects representing user feedback
+        list: List containing TextContent and ImageContent objects representing user feedback
     """
     # 環境偵測
     is_remote = is_remote_environment()
@@ -466,6 +518,9 @@ async def interactive_feedback(
 
         # 使用 Web 模式
         debug_log("回饋模式: web")
+
+        timeout = normalize_timeout(timeout)
+        debug_log(f"interactive_feedback 使用超時: {timeout} 秒")
 
         result = await launch_web_feedback_ui(project_directory, summary, timeout)
 
